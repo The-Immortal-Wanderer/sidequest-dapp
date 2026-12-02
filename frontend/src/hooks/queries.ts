@@ -1,34 +1,35 @@
-// Server state via TanStack Query: caching, background refetch, polling while votes are pending.
+// Server state via TanStack Query: caching, background refetch, faster polling while a quest is in flight.
 import { useQuery } from "@tanstack/react-query";
-import { api } from "../lib/api";
-import type { ElectionStatus } from "../lib/types";
+import { api, type QuestParams } from "../lib/api";
 
 export const keys = {
-  elections: (status?: ElectionStatus) => ["elections", status ?? "all"] as const,
-  election: (id: number) => ["election", id] as const,
-  votes: (id: number) => ["votes", id] as const,
-  eligibility: (id: number, address?: string) => ["eligibility", id, address] as const,
-  account: (address?: string) => ["account", address] as const,
+  quests: (p: QuestParams) => ["quests", p] as const,
+  quest: (id: number) => ["quest", id] as const,
+  player: (address?: string) => ["player", address] as const,
+  leaderboard: (by: string) => ["leaderboard", by] as const,
+  activity: ["activity"] as const,
   stats: ["stats"] as const,
 };
 
-export const useElections = (status?: ElectionStatus) =>
-  useQuery({ queryKey: keys.elections(status), queryFn: ({ signal }) => api.elections(status, 1, signal), refetchInterval: 15_000 });
+export const useQuests = (params: QuestParams) =>
+  useQuery({ queryKey: keys.quests(params), queryFn: ({ signal }) => api.quests(params, signal), refetchInterval: 15_000, placeholderData: (prev) => prev });
 
-export const useElection = (id: number) =>
+export const useQuest = (id: number) =>
   useQuery({
-    queryKey: keys.election(id),
-    queryFn: ({ signal }) => api.election(id, signal),
-    // Poll faster while some votes are still unconfirmed or the election is live
-    refetchInterval: (q) => (q.state.data?.pendingVotes || q.state.data?.status === "active" ? 5_000 : 30_000),
+    queryKey: keys.quest(id),
+    queryFn: ({ signal }) => api.quest(id, signal),
+    refetchInterval: (q) => {
+      const d = q.state.data;
+      return d && (d.pending || d.status === "claimed" || d.status === "submitted") ? 5_000 : 30_000;
+    },
   });
 
-export const useVotes = (id: number) => useQuery({ queryKey: keys.votes(id), queryFn: ({ signal }) => api.votes(id, 1, signal), refetchInterval: 10_000 });
+export const usePlayer = (address?: string) =>
+  useQuery({ queryKey: keys.player(address), queryFn: ({ signal }) => api.player(address!, signal), enabled: !!address, refetchInterval: 15_000 });
 
-export const useEligibility = (id: number, address?: string) =>
-  useQuery({ queryKey: keys.eligibility(id, address), queryFn: ({ signal }) => api.eligibility(id, address!, signal), enabled: !!address });
+export const useLeaderboard = (by: "xp" | "earned" = "xp") =>
+  useQuery({ queryKey: keys.leaderboard(by), queryFn: ({ signal }) => api.leaderboard(by, 20, signal), refetchInterval: 15_000 });
 
-export const useAccount = (address?: string) =>
-  useQuery({ queryKey: keys.account(address), queryFn: ({ signal }) => api.account(address!, signal), enabled: !!address });
+export const useActivity = () => useQuery({ queryKey: keys.activity, queryFn: ({ signal }) => api.activity(20, signal), refetchInterval: 10_000 });
 
 export const useStats = () => useQuery({ queryKey: keys.stats, queryFn: ({ signal }) => api.stats(signal), refetchInterval: 15_000 });

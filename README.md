@@ -1,214 +1,209 @@
-# 🗳️ Voting DApp — Full-Stack Starter (Hardhat · Express · PostgreSQL · React, all TypeScript)
+# SIDEQUEST - On-chain Quest Board
 
-A complete, working decentralized app and the **starting point for your assignment**:
-on-chain elections, a backend that **listens** to the contract's events and stores them in **PostgreSQL**, and a **React** frontend that
-reads everything from the backend while users sign votes with **MetaMask**.
+SIDEQUEST is an on-chain task bounty board (assignment idea #8, Task Bounties) with the stretch goal of deadlines and refunds built in.
+Students and clubs post small real tasks ("fix my CSS", "design a club poster", "summarise 3 papers") as **quests**, each with an ETH
+reward locked in the `QuestBoard` contract. A **hunter** claims the quest and turns in proof (a link); the poster approves it, the reward
+is credited to the hunter, and the hunter withdraws it. If nobody finishes before the deadline, the poster cancels the quest and takes a refund.
 
-> 🙂 **You don't need to understand every line.** The backend contains some real-world machinery (webhook security, a reconciler,
-> reorg handling). It already works, so treat it as a black box at first. Start with **[docs/05-how-it-works.md](../docs/05-how-it-works.md)**
-> (follow one vote through the code), then **[docs/04-build-your-dapp.md](../docs/04-build-your-dapp.md)** to make it your own.
-> Unknown word → **[docs/GLOSSARY.md](../docs/GLOSSARY.md)**.
+The board is gamified: every completed quest earns **XP**, which gives **levels**, **rank titles** and **badges**, shown on player cards
+and on a **Hall of Fame** leaderboard. All of this is derived by the backend purely from contract events; the backend never trusts the
+frontend for any game state.
+
+## Team
+
+| Name | Roll no. | Responsibility |
+|---|---|---|
+| Hammad Masood | 23I-0127 | Smart contract, backend, frontend (sole member) |
+
+## Architecture
 
 ```mermaid
 flowchart LR
-    U([User]) --> FE["React frontend<br/>(Vite, TanStack Query)"]
-    FE -- "HTTP: all reads" --> BE["Express backend<br/>(API + indexer)"]
-    BE <--> DB[("PostgreSQL<br/>(Prisma)")]
-    FE -- "MetaMask signs writes" --> SC["Voting contract<br/>(Sepolia)"]
-    SC -- "events" --> AL["Alchemy webhook"]
-    AL -- "POST /webhooks/alchemy" --> BE
-    BE -- "eth_getLogs (reconciler)" --> SC
+    C[QuestBoard.sol<br/>Sepolia] -- "7 events in logs" --> R[Reconciler<br/>eth_getLogs polling]
+    R -- "decode and project" --> P[(PostgreSQL<br/>event rows)]
+    P -- "derive state on read" --> A[Express API<br/>/api/*]
+    A -- "JSON" --> F[React frontend<br/>TanStack Query]
+    F -- "write txs via MetaMask<br/>(ethers v6)" --> C
 ```
-**Reads:** React → Express API → PostgreSQL. **Writes:** React → MetaMask signs → contract → event → backend → PostgreSQL.
-The user's wallet signs votes, never the backend. Otherwise the backend could vote for anyone and the blockchain would prove nothing.
 
----
+Quest state machine (on-chain; "expired" is a derived flag, not a state):
 
-## Contents
-1. [What's inside](#1-whats-inside) · 2. [Install](#2-install) · 3A. [Run locally (fast, free)](#3a-run-locally-fast-free--use-this-while-developing) ·
-3B. [Run on Sepolia (the real thing)](#3b-run-on-sepolia-the-real-thing) · 4. [API](#4-api-reference) · 5. [How it stays correct](#5-how-it-stays-correct-optional-reading) ·
-6. [Testing & CI](#6-testing--ci) · 7. [Deploying online](#7-deploying-online-bonus) · 8. [Troubleshooting](#8-troubleshooting)
+```mermaid
+stateDiagram-v2
+    [*] --> Open: postQuest
+    Open --> Claimed: claimQuest
+    Claimed --> Submitted: submitWork
+    Submitted --> Claimed: rejectWork
+    Submitted --> Completed: approveWork
+    Open --> Cancelled: cancelQuest
+    Claimed --> Cancelled: cancelQuest (after deadline)
+    Completed --> [*]
+    Cancelled --> [*]
+```
 
-## 1. What's inside
+**Reorg-safe derived state.** The database stores one immutable row per contract event, each pointing at the chain event that created it
+(`onDelete: Cascade`). Quest status, hunter, proof, XP and badges are not stored columns; they are computed on read by folding the activity
+rows in `(blockNumber, logIndex)` order. If a chain reorg removes an event, its row cascades away and the derived state is correct again
+without any repair logic. Viva line: status is a function of the events, so the backend cannot disagree with the chain for long.
 
-| Folder | Stack | What it does |
+## Smart contract
+
+- **Contract:** `QuestBoard`
+- **Network:** Sepolia (chain id 11155111), deploy block 12258896
+- **Address:** `0xB8b08ca199bA46b71DD52314fa2DD689B0556fd0`
+- **Etherscan:** https://sepolia.etherscan.io/address/0xB8b08ca199bA46b71DD52314fa2DD689B0556fd0
+- **Source:** `contracts/contracts/QuestBoard.sol` (Solidity 0.8.28, optimizer on, 200 runs)
+
+### Functions
+
+| Function | Who can call | Effect |
 |---|---|---|
-| `contracts/` | Hardhat 3 · Solidity · OpenZeppelin | `Voting.sol` (roles, open/allowlist elections, pause, custom errors, events) · 18 tests · deployment · helper scripts |
-| `backend/` | Express 5 · Prisma 7 · PostgreSQL · ethers | Webhook listener · indexer (decode → store) · reconciler · REST API · 12 tests |
-| `frontend/` | React 19 · Vite · React Router · TanStack Query · ethers | Elections list · vote page with live results · admin "New election" · "My votes" |
-| `docker-compose.yml` | PostgreSQL 17 | `npm run db:up` |
-| `.github/workflows/ci.yml` | GitHub Actions | Tests + typecheck + build. Comes with you when you copy `dapp/` into your own repo |
+| `postQuest(title, description, category, deadline) payable` | Anyone (poster); `msg.value` is the reward | Creates a quest in `Open`; locks the ETH in the contract |
+| `claimQuest(questId)` | Anyone except the poster (hunter), quest must be `Open` and before deadline | `Open` to `Claimed`; sets the hunter |
+| `submitWork(questId, proof)` | The hunter only, quest must be `Claimed` and before deadline | `Claimed` to `Submitted`; proof is a link or note (max 200 bytes) |
+| `approveWork(questId)` | The poster only, quest must be `Submitted` | `Submitted` to `Completed`; credits the reward to the hunter (pull payment, no ETH sent) |
+| `rejectWork(questId, reason)` | The poster only, quest must be `Submitted` | `Submitted` to `Claimed`; hunter may resubmit before the deadline |
+| `cancelQuest(questId)` | The poster only; allowed when `Open`, or `Claimed` after the deadline | `Cancelled`; credits the refund to the poster |
+| `withdraw()` | Anyone with a positive `credits` balance | Zeroes the balance, then sends the ETH (CEI order) |
+| `getQuest(questId)`, `questCount()`, `credits(address)` | Anyone (view) | Reads state |
 
-Useful scripts (run them from this `dapp/` folder):
+### Events (7)
 
-| Command | Does |
+| Event | Emitted by |
 |---|---|
-| `npm test` | Contract + backend + frontend tests (backend needs PostgreSQL) |
-| `npm run typecheck` / `npm run build` | Type-check everything / production builds |
-| `npm run chain` · `npm run deploy:local` · `npm run export:local` · `npm run election:local` | Local blockchain workflow (3A) |
-| `npm run deploy:sepolia` · `npm run export` · `npm run election:sepolia` · `npm run webhook:query` | Sepolia workflow (3B) |
-| `npm run deploy:sepolia:reset` | Deploy a **changed** contract again (new address) |
-| `npm run db:up` · `npm run db:migrate` · `npm run db:reset` | Start Docker Postgres · apply migrations · wipe the database (asks no questions!) |
-| `npm run backend` · `npm run frontend` | Start the API (:4000) / the web app (:5173) |
+| `QuestPosted(questId, poster, reward, deadline, category, title, description)` | `postQuest` |
+| `QuestClaimed(questId, hunter)` | `claimQuest` |
+| `WorkSubmitted(questId, hunter, proof)` | `submitWork` |
+| `SubmissionRejected(questId, hunter, reason)` | `rejectWork` |
+| `QuestCompleted(questId, hunter, reward)` | `approveWork` |
+| `QuestCancelled(questId, poster, refund)` | `cancelQuest` |
+| `Withdrawn(account, amount)` | `withdraw` |
 
-## 2. Install
-**Prerequisites** ([docs/01-setup.md](../docs/01-setup.md)): Node.js LTS (22.13+), **Git**, VS Code, MetaMask.
-Database: **Docker Desktop** (`npm run db:up`) **or** a free cloud PostgreSQL at **neon.tech**.
+### Custom errors (15)
+
+`ZeroReward`, `InvalidTitle`, `InvalidDescription`, `InvalidCategory`, `InvalidDeadline`, `InvalidNote`, `QuestNotFound(questId)`,
+`WrongStatus(questId, current)`, `NotPoster`, `NotHunter`, `CannotClaimOwnQuest`, `DeadlinePassed(questId)`, `CannotCancelYet(questId)`,
+`NothingToWithdraw`, `TransferFailed`.
+
+## API
+
+Base URL locally: `http://localhost:4000`. Every input is validated with zod; invalid input returns 400, unknown quest or player ids return 404.
+
+| Method & path | Query parameters | Returns |
+|---|---|---|
+| `GET /api/quests` | `status` (open, claimed, submitted, completed, cancelled, expired), `category` (0-4), `poster`, `hunter`, `sort` (newest, reward, deadline), `page` (pageSize 12) | Paged list of quest summaries |
+| `GET /api/quests/:id` | none | Quest detail with description, proof, reject count and timeline |
+| `GET /api/players/:address` | none | Player profile: XP, level, rank title, stats, withdrawable balance, badges, posted and hunting quests |
+| `GET /api/leaderboard` | `by` (xp, earned), `limit` (1-50) | Ranked rows for the Hall of Fame |
+| `GET /api/activity` | `limit` (1-50) | Newest-first activity feed, including POSTED and WITHDRAWN |
+| `GET /api/stats` | none | Totals, chain id, contract address and indexer sync lag |
+| `GET /health`, `GET /ready` | none | Liveness, and readiness (checks database and RPC reachability, 503 if either fails) |
+
+Status, XP, levels and badges are derived on every read from the stored event rows, so they are always consistent with the events that
+were ingested.
+
+## Indexing on Sepolia: reconciler only
+
+Events are indexed by a **reconciler** that polls `eth_getLogs` in block ranges, waits for `CONFIRMATIONS` blocks before treating an event
+as final, and writes rows in order. The starter also contains an **Alchemy webhook** endpoint (`/webhooks/alchemy`, signed deliveries),
+but it is **not configured**: Alchemy must call a public HTTPS URL, which needs a tunnel such as ngrok, and we did not set one up.
+The webhook is mounted only when `ALCHEMY_WEBHOOK_SIGNING_KEY` is set, and that value is left empty. The trade-off is that events appear
+after the next reconciler tick (about 30-60 seconds on Sepolia) instead of immediately. This is accepted with a penalty in the brief, and
+the UI shows such events as **pending** until they are confirmed.
+
+## Run it locally
+
+Prerequisites: Node 22+, Docker (for PostgreSQL). Run all commands from the repository root unless noted.
+
 ```bash
-cd dapp
-npm install          # installs all three workspaces and generates the Prisma client
-npm run test -w contracts   # ✅ 18 passing
-```
+# 1. Install dependencies (npm workspaces: contracts, backend, frontend)
+npm install
 
----
+# 2. Start PostgreSQL in Docker
+npm run db:up
 
-## 3A. Run locally (fast, free): use this while developing
+# 3. Create the env files (local values are already set in the examples)
+cp backend/.env.example backend/.env
+cp frontend/.env.example frontend/.env
 
-Everything runs on your laptop: a local blockchain (chain id 31337), no test ETH, no Alchemy, no ngrok.
-
-**Terminal 1: local blockchain** (leave it running)
-```bash
+# 4. Start a local Hardhat chain (keep this terminal open)
 npm run chain
-```
-It prints 20 test accounts with 10,000 ETH each, plus their private keys (public test keys: **local use only**).
 
-**Terminal 2: deploy + data**
-```bash
-npm run deploy:local          # deploy Voting to the local chain (account #0 = admin)
-npm run export:local          # copy ABI + address into backend/ and frontend/
-npm run election:local        # create a demo election (open for 2 hours)
-npm run db:up                 # PostgreSQL in Docker (or use a Neon URL below)
-```
-Create `backend/.env` from the example:
-```bash
-cp backend/.env.example backend/.env          # bash / PowerShell
-copy backend\.env.example backend\.env        # Command Prompt
-```
-and set these lines in `backend/.env`:
-```
-DATABASE_URL="postgresql://voting:voting@localhost:5432/voting"    # or your Neon URL
-RPC_URL="http://127.0.0.1:8545"
-CONFIRMATIONS=0
-LOG_CHUNK_BLOCKS=1000
-```
-```bash
-npm run db:migrate            # create the tables
-npm run backend               # http://localhost:4000 - log shows "backend started" then "indexer up to date"
-```
-**Terminal 3: the app**
-```bash
-npm run frontend              # http://localhost:5173
-```
-In the browser: **Connect wallet** → MetaMask offers to add **"Hardhat Local"** → approve. Then import account **#0**
-(MetaMask → account menu → *Add account / Import account* → paste the private key of Account #0 from terminal 1) to be the admin,
-and import #1, #2… to vote as other people.
+# 5. In a second terminal: deploy, export the ABI/address, seed demo data
+npm run deploy:local
+npm run export:local
+npm run seed:local
 
-> Restarted `npm run chain`? The local chain starts empty. Run `deploy:local`, `export:local`, `election:local` and `npm run db:reset` again,
-> and in MetaMask use *Settings → Advanced → Clear activity tab data* (otherwise MetaMask remembers old nonces).
+# 6. Apply the database schema (use db:reset to wipe and re-apply)
+npm run db:migrate
+# npm run db:reset
 
----
+# 7. Start the backend and the frontend (separate terminals)
+npm run backend
+npm run frontend
 
-## 3B. Run on Sepolia (the real thing)
+# 8. Run all tests (contracts, backend, frontend)
+npm test
+```
 
-**1. Keys** (from `dapp/contracts`): you need an **Alchemy** RPC URL ([docs/03-alchemy.md](../docs/03-alchemy.md)) and your practice wallet with
-SepoliaETH. The Hardhat keystore is **shared by all your Hardhat projects**: if you already set a key in the session, skip it
-(or add `--force` to replace it).
+Local backend `backend/.env` values: `RPC_URL=http://127.0.0.1:8545`, `CONFIRMATIONS=0`, `LOG_CHUNK_BLOCKS=1000`.
+
+### Sepolia
+
+Set the secrets in the Hardhat keystore (run from the `contracts/` folder; use a practice wallet only):
+
 ```bash
 cd contracts
-npx hardhat keystore set SEPOLIA_RPC_URL        # https://eth-sepolia.g.alchemy.com/v2/<YOUR_KEY>
-npx hardhat keystore set SEPOLIA_PRIVATE_KEY    # practice wallet = election admin
+npx hardhat keystore set SEPOLIA_RPC_URL      # https://eth-sepolia.g.alchemy.com/v2/<KEY>
+npx hardhat keystore set SEPOLIA_PRIVATE_KEY
 cd ..
+
+npm run deploy:sepolia
+npm run export
 ```
-**2. Deploy + export + an election**
-```bash
-npm run deploy:sepolia        # type y to confirm
-npm run export                # ABI + address + deploy block -> backend & frontend
-npm run election:sepolia      # demo election (open 2 hours)
-```
-Custom election: bash `TITLE="Best use-case?" OPTIONS="A,B,C" HOURS=2 npm run election:sepolia` ·
-PowerShell `$env:TITLE="Best use-case?"; $env:OPTIONS="A,B,C"; $env:HOURS="2"; npm run election:sepolia`.
 
-**3. Database + backend:** as in 3A, but in `backend/.env` use your **Alchemy** URL for `RPC_URL`, `CONFIRMATIONS=6` and `LOG_CHUNK_BLOCKS=10`
-(Alchemy's free plan allows only 10 blocks per `eth_getLogs` request). Then `npm run db:migrate` and `npm run backend`.
-Check http://localhost:4000/ready → `{"ok":true,"database":true,"rpc":true}`.
+Then set `backend/.env` to the Sepolia values: `RPC_URL` (Alchemy URL), `CONFIRMATIONS=2`, `LOG_CHUNK_BLOCKS=10`
+(the Alchemy free plan allows 10 blocks per `eth_getLogs` request), and `ALCHEMY_WEBHOOK_SIGNING_KEY` left empty. Then run
+`npm run db:reset`, `npm run backend` and `npm run frontend`.
 
-**4. Real-time events: Alchemy webhook (recommended).** Without it, the reconciler still finds every event, ~1–2 minutes later.
-1. Terminal: `ngrok http 4000` → copy the `https://….ngrok-free.app` URL.
-2. `npm run webhook:query` → copy the printed GraphQL query (it filters **your** contract and events).
-3. Alchemy → **Webhooks** → **Create Webhook** → **Custom Webhook** → Ethereum **Sepolia** → URL `https://<ngrok>/webhooks/alchemy` → paste query → **Create**.
-4. Copy the webhook's **Signing key** → `ALCHEMY_WEBHOOK_SIGNING_KEY` in `backend/.env` → restart the backend.
-   Details & screenshots-in-words: [docs/03-alchemy.md §5](../docs/03-alchemy.md).
+## Screenshots
 
-**5. Frontend:** `npm run frontend` → connect MetaMask (Sepolia) → vote. Your vote appears within seconds as **pending** and becomes
-**final** after `CONFIRMATIONS` blocks.
-
-**Changed the contract?** `npm run deploy:sepolia:reset` → `npm run export` → `npm run db:reset` → new webhook with the new query/key.
-
-## 4. API reference
-
-| Method & path | Returns |
+| Screen | Image |
 |---|---|
-| `GET /health` | `{ ok: true }` if the process is up |
-| `GET /ready` | Database + RPC reachable? (`503` if not) |
-| `GET /api/stats` | Counts + indexer status (`lastConfirmedBlock`, `chainHead`, `lagBlocks`) |
-| `GET /api/elections?status=active\|upcoming\|ended\|cancelled&page&pageSize` | Paginated list |
-| `GET /api/elections/:id` | Details, results per option, `pendingVotes` |
-| `GET /api/elections/:id/votes?page&pageSize` | Latest votes with `confirmed` flag |
-| `GET /api/elections/:id/eligibility/:address` | `hasVoted`, `votedOption`, `isRegistered`, `canVote` |
-| `GET /api/accounts/:address` | `isElectionAdmin` (read from the contract) + voting history |
-| `POST /webhooks/alchemy` | Alchemy webhook receiver (only if a signing key is configured) |
+| Quest Board | ![Quest Board](docs/screenshots/board.png) <!-- TODO: user --> |
+| Quest page | ![Quest page](docs/screenshots/quest.png) <!-- TODO: user --> |
+| Transaction pending, then confirmed | ![Transaction status](docs/screenshots/tx-pending-confirmed.png) <!-- TODO: user --> |
+| Player card with badges | ![Player card](docs/screenshots/player.png) <!-- TODO: user --> |
+| Hall of Fame | ![Hall of Fame](docs/screenshots/hall-of-fame.png) <!-- TODO: user --> |
 
-Errors: `400` invalid input (with details) · `401` bad webhook signature · `403` unknown webhook id · `404` not found · `429` too many requests · `500` server error.
+## Demo video
 
-## 5. How it stays correct (optional reading)
-*Not needed for the assignment: this explains what the infrastructure you're reusing does.*
-1. **The chain is the source of truth; the database is a fast index.** Delete the database and the reconciler rebuilds it from the deploy block.
-2. **Two ways in:** the *webhook* (push, seconds) and the *reconciler* (pull via `eth_getLogs`; fills gaps, confirms after `CONFIRMATIONS` blocks).
-3. **Idempotent:** events are keyed `txHash:logIndex` and webhook deliveries by their id, so processing twice changes nothing (Alchemy retries).
-4. **Reorg-safe:** each `Vote`/`Election`/`Voter` row points to its `ChainEvent` with `ON DELETE CASCADE`. If a reorg removes an event,
-   its rows disappear, and counts are computed with `GROUP BY`, so they can't drift.
-5. **Secure by default:** webhook HMAC on the raw body (constant-time compare), zod validation, helmet, CORS allow-list, rate limiting,
-   env validated at startup, no private keys in backend or frontend, contract roles + emergency pause.
+<!-- TODO: user --> Link: `https://...`
 
-## 6. Testing & CI
-```bash
-npm run test -w contracts   # 18 tests (Solidity incl. fuzz + TypeScript) · coverage: npm run coverage -w contracts
-npm run test -w backend     # 12 tests against PostgreSQL: webhook signature, duplicates, out-of-order, backfill, reorg, validation
-npm run test -w frontend    # error decoding
-npm run typecheck           # all workspaces
-```
-Backend tests need PostgreSQL. With Docker (`npm run db:up`) they create their own test database automatically
-(`voting_test_<fingerprint>`; a fresh one whenever your migrations change). **With Neon:** create a separate database (e.g. `test`) in the
-Neon dashboard and set `TEST_DATABASE_URL` to its URL first: bash `TEST_DATABASE_URL="postgresql://..." npm run test -w backend`,
-PowerShell `$env:TEST_DATABASE_URL="postgresql://..."; npm run test -w backend`.
+## What I learned / what was hard
 
-CI (`.github/workflows/ci.yml`) runs everything on every push with a PostgreSQL service.
+**Reorg-safe derived state.** Storing a mutable `status` column looked simpler, but a quest changes status several times and a reorg
+could leave it wrong. Storing one immutable row per event and deriving everything on read means a reorg only deletes rows, and the
+derived state follows automatically. The cost is that the API loads the whole (small) world per request and filters in memory.
 
-## 7. Deploying online (bonus)
-| Piece | Example (free tiers exist) | Notes |
-|---|---|---|
-| Database | Neon / Supabase | Run `npm run db:deploy -w backend` (applies migrations) on release |
-| Backend | Render / Railway / Fly.io | Docker: run `docker build -f backend/Dockerfile -t dapp-backend .` **from this `dapp/` folder**; set env vars; health check `/ready`; run **one** instance |
-| Frontend | Vercel / Netlify | `npm run build -w frontend`, set `VITE_API_URL`, add the frontend URL to `CORS_ORIGINS` |
-| Webhook | Alchemy | Point it at `https://<your-backend>/webhooks/alchemy` |
+**Pull payments and CEI.** `approveWork` only credits `credits[hunter]`; no ETH moves. `withdraw` zeroes the balance before the
+external call (checks-effects-interactions). The re-entrancy test uses a mock hunter whose `receive()` tries to withdraw again: the inner
+call fails with `NothingToWithdraw`, and the mock receives exactly one reward.
 
-## 8. Troubleshooting
-| Problem | Fix |
-|---|---|
-| `No contract address yet` (backend or frontend) | Deploy, then `npm run export` (Sepolia) or `npm run export:local`; restart |
-| `Invalid environment configuration` at backend start | The listed variable is missing/invalid in `backend/.env` |
-| `HHE7: Configuration Variable "SEPOLIA_RPC_URL" not found` | `cd contracts` → `npx hardhat keystore set SEPOLIA_RPC_URL` (your Alchemy URL) |
-| `keystore set` says the key already exists | The keystore is shared by all your Hardhat projects; it's already set. `--force` replaces it |
-| Ignition error after changing the contract (module changed / reconciliation) | `npm run deploy:sepolia:reset`, then `export`, `db:reset`, new webhook |
-| `P1001: Can't reach database server` / empty `DATABASE_URL` | Start Postgres (`npm run db:up`) or fix `DATABASE_URL` in `backend/.env` (Neon needs `?sslmode=require`) |
-| `P2021: table does not exist` | `npm run db:migrate` |
-| `/ready` → `rpc:false` | Wrong `RPC_URL` (Alchemy key? Sepolia enabled?), or `npm run chain` not running in local mode |
-| Backend log stops at "backend started" for a while | The reconciler is catching up on history (10 blocks per request on Alchemy free). It logs "indexer up to date" when done |
-| Webhook returns `401` / `403` | Signing key (`401`) or webhook id (`403`) in `.env` doesn't match that webhook |
-| Webhook returns `400 unexpected payload` | Use the query from `npm run webhook:query` (it selects the fields the backend needs) |
-| Votes stay "pending" | They become final after `CONFIRMATIONS` blocks (~12 s each on Sepolia) |
-| Frontend: "Cannot reach the backend" | Backend not running, wrong `VITE_API_URL`, or origin missing from `CORS_ORIGINS` |
-| MetaMask: "Your wallet doesn't have permission" | Only the deployer (or wallets granted `ELECTION_ADMIN_ROLE`) can create elections |
-| MetaMask "nonce too high" / stuck after restarting the local chain | MetaMask → Settings → Advanced → **Clear activity tab data** |
-| `ENOSPC: System limit for number of file watchers reached` (Linux) | `echo fs.inotify.max_user_watches=524288 \| sudo tee -a /etc/sysctl.conf && sudo sysctl -p` |
-| Windows: `&&` or `VAR=value` errors | You're in PowerShell 5: run commands one per line; use the PowerShell forms given above |
+**Reconciler-only indexing.** Webhooks need a public URL, and a local project cannot receive them without a tunnel. Polling with a
+confirmation depth gives the same final result with more latency, and it works on any machine. The starter's webhook code stays in the
+repository but is not configured.
+
+**Limitations.**
+- A poster can leave a `Submitted` quest unresolved indefinitely (there is no auto-approve), so the hunter's reward is stuck until the poster acts.
+- The API loads the whole world per request and filters in memory; this does not scale beyond a course-sized dataset.
+- Strings (titles, descriptions, proofs) live only in events, not in contract storage, so the chain cannot serve them to other contracts.
+
+**Viva pointers.**
+- Function and event: `approveWork` emits `QuestCompleted`.
+- Where it is stored: `backend/src/indexer/decode.ts`, then `project()` in `backend/src/indexer/ingest.ts`, which writes `QuestActivity` rows.
+- Where status comes from: `backend/src/game/questState.ts`.
+- One test: the re-entrancy test in `contracts/test/QuestBoard.ts`.
+
+**Test counts.** 39 contract tests (Hardhat, mocha/chai), 36 backend tests (Vitest, against PostgreSQL), 15 frontend tests (Vitest).
+CI runs all three suites, the typecheck and the frontend production build on every push and pull request: `.github/workflows/ci.yml`.

@@ -4,8 +4,9 @@ import express from "express";
 import { rateLimit } from "express-rate-limit";
 import helmet from "helmet";
 import { pinoHttp } from "pino-http";
-import { accountsRouter } from "./api/accounts.ts";
-import { electionsRouter } from "./api/elections.ts";
+import { activityRouter } from "./api/activity.ts";
+import { playersRouter } from "./api/players.ts";
+import { questsRouter } from "./api/quests.ts";
 import { systemRouter } from "./api/system.ts";
 import { env } from "./config/env.ts";
 import type { ChainReader } from "./lib/chain.ts";
@@ -36,8 +37,9 @@ export function createApp({ db, chain, getLastConfirmedBlock }: AppDeps) {
   app.use("/api", rateLimit({ windowMs: 60_000, limit: 300, standardHeaders: "draft-8", legacyHeaders: false }));
 
   app.use(systemRouter(db, chain, getLastConfirmedBlock));
-  app.use("/api/elections", electionsRouter(db));
-  app.use("/api/accounts", accountsRouter(db, chain));
+  app.use("/api/quests", questsRouter(db));
+  app.use("/api", playersRouter(db));
+  app.use("/api", activityRouter(db));
 
   app.use(notFound);
   app.use(errorHandler);

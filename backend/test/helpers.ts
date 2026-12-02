@@ -5,7 +5,7 @@ import { createDb, type Db } from "../src/lib/db.ts";
 
 export const db: Db = createDb();
 
-/** Empties every table of YOUR schema (works unchanged after you replace the Voting models). */
+/** Empties every table of YOUR schema. */
 export async function resetDb() {
   const tables = await db.$queryRawUnsafe<{ tablename: string }[]>(
     "SELECT tablename FROM pg_tables WHERE schemaname = 'public' AND tablename <> '_prisma_migrations'",
@@ -29,7 +29,6 @@ export function encodeLog(name: string, args: unknown[], blockNumber: number, lo
 export class FakeChain implements ChainReader {
   head = 0;
   logs: RawLog[] = [];
-  admins = new Set<string>();
   async getBlockNumber() {
     return this.head;
   }
@@ -38,9 +37,6 @@ export class FakeChain implements ChainReader {
   }
   async getBlockTimestamp(n: number) {
     return 1_800_000_000 + n * 12;
-  }
-  async isElectionAdmin(a: string) {
-    return this.admins.has(a.toLowerCase());
   }
 }
 

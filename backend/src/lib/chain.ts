@@ -1,6 +1,6 @@
 // Everything that talks to the blockchain goes through this small interface,
 // so the indexer can be tested with a fake chain (including reorgs).
-import { Contract, Interface, JsonRpcProvider, type Log } from "ethers";
+import { Interface, JsonRpcProvider, type Log } from "ethers";
 import { CONTRACT_ABI } from "../generated/contract.ts";
 import { env } from "../config/env.ts";
 
@@ -20,17 +20,14 @@ export interface ChainReader {
   getBlockNumber(): Promise<number>;
   getLogs(fromBlock: number, toBlock: number): Promise<RawLog[]>;
   getBlockTimestamp(blockNumber: number): Promise<number>;
-  isElectionAdmin(address: string): Promise<boolean>;
 }
 
 export class RpcChainReader implements ChainReader {
   readonly provider: JsonRpcProvider;
-  private readonly contract: Contract;
   private readonly timestamps = new Map<number, number>();
 
   constructor(rpcUrl = env.RPC_URL) {
     this.provider = new JsonRpcProvider(rpcUrl, env.chainId, { staticNetwork: true });
-    this.contract = new Contract(env.contractAddress, CONTRACT_ABI, this.provider);
   }
 
   getBlockNumber() {
@@ -58,10 +55,5 @@ export class RpcChainReader implements ChainReader {
     if (this.timestamps.size > 5_000) this.timestamps.clear();
     this.timestamps.set(blockNumber, block.timestamp);
     return block.timestamp;
-  }
-
-  async isElectionAdmin(address: string) {
-    const role = (await this.contract.getFunction("ELECTION_ADMIN_ROLE")()) as string;
-    return (await this.contract.getFunction("hasRole")(role, address)) as boolean;
   }
 }

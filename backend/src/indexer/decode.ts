@@ -1,13 +1,13 @@
 import { contractInterface, type RawLog } from "../lib/chain.ts";
 
 export type AppEvent =
-  | {
-      name: "ElectionCreated";
-      args: { electionId: number; creator: string; title: string; options: string[]; startTime: number; endTime: number; allowlistOnly: boolean };
-    }
-  | { name: "VotersRegistered"; args: { electionId: number; voters: string[] } }
-  | { name: "VoteCast"; args: { electionId: number; voter: string; option: number } }
-  | { name: "ElectionCancelled"; args: { electionId: number } };
+  | { name: "QuestPosted"; args: { questId: number; poster: string; reward: string; deadline: number; category: number; title: string; description: string } }
+  | { name: "QuestClaimed"; args: { questId: number; hunter: string } }
+  | { name: "WorkSubmitted"; args: { questId: number; hunter: string; proof: string } }
+  | { name: "SubmissionRejected"; args: { questId: number; hunter: string; reason: string } }
+  | { name: "QuestCompleted"; args: { questId: number; hunter: string; reward: string } }
+  | { name: "QuestCancelled"; args: { questId: number; poster: string; refund: string } }
+  | { name: "Withdrawn"; args: { account: string; amount: string } };
 
 export type DecodedLog = AppEvent & {
   id: string; // `${txHash}:${logIndex}`
@@ -18,7 +18,7 @@ export type DecodedLog = AppEvent & {
   logIndex: number;
 };
 
-/** Decode one of OUR four events; returns null for anything else (RoleGranted, Paused, ...). */
+/** Decode one of OUR seven events; returns null for anything else (none expected). */
 export function decodeLog(log: RawLog, blockTimestamp: number): DecodedLog | null {
   let parsed;
   try {
@@ -37,27 +37,34 @@ export function decodeLog(log: RawLog, blockTimestamp: number): DecodedLog | nul
     logIndex: log.logIndex,
   };
   const a = parsed.args;
+  const addr = (v: unknown) => String(v).toLowerCase();
   switch (parsed.name) {
-    case "ElectionCreated":
+    case "QuestPosted":
       return {
         ...base,
-        name: "ElectionCreated",
+        name: "QuestPosted",
         args: {
-          electionId: Number(a.electionId),
-          creator: String(a.creator).toLowerCase(),
+          questId: Number(a.questId),
+          poster: addr(a.poster),
+          reward: a.reward.toString(),
+          deadline: Number(a.deadline),
+          category: Number(a.category),
           title: String(a.title),
-          options: Array.from(a.options as string[]),
-          startTime: Number(a.startTime),
-          endTime: Number(a.endTime),
-          allowlistOnly: Boolean(a.allowlistOnly),
+          description: String(a.description),
         },
       };
-    case "VotersRegistered":
-      return { ...base, name: "VotersRegistered", args: { electionId: Number(a.electionId), voters: Array.from(a.voters as string[]).map((v) => v.toLowerCase()) } };
-    case "VoteCast":
-      return { ...base, name: "VoteCast", args: { electionId: Number(a.electionId), voter: String(a.voter).toLowerCase(), option: Number(a.option) } };
-    case "ElectionCancelled":
-      return { ...base, name: "ElectionCancelled", args: { electionId: Number(a.electionId) } };
+    case "QuestClaimed":
+      return { ...base, name: "QuestClaimed", args: { questId: Number(a.questId), hunter: addr(a.hunter) } };
+    case "WorkSubmitted":
+      return { ...base, name: "WorkSubmitted", args: { questId: Number(a.questId), hunter: addr(a.hunter), proof: String(a.proof) } };
+    case "SubmissionRejected":
+      return { ...base, name: "SubmissionRejected", args: { questId: Number(a.questId), hunter: addr(a.hunter), reason: String(a.reason) } };
+    case "QuestCompleted":
+      return { ...base, name: "QuestCompleted", args: { questId: Number(a.questId), hunter: addr(a.hunter), reward: a.reward.toString() } };
+    case "QuestCancelled":
+      return { ...base, name: "QuestCancelled", args: { questId: Number(a.questId), poster: addr(a.poster), refund: a.refund.toString() } };
+    case "Withdrawn":
+      return { ...base, name: "Withdrawn", args: { account: addr(a.account), amount: a.amount.toString() } };
     default:
       return null;
   }

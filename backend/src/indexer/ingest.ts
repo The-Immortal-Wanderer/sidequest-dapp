@@ -39,55 +39,65 @@ export async function ingest(db: Db, ev: DecodedLog, source: IngestSource): Prom
 
 async function project(tx: Tx, ev: DecodedLog): Promise<IngestResult> {
   switch (ev.name) {
-    case "ElectionCreated": {
+    case "QuestPosted": {
       const a = ev.args;
       const data = {
+        poster: a.poster,
         title: a.title,
-        options: a.options,
-        startTime: new Date(a.startTime * 1000),
-        endTime: new Date(a.endTime * 1000),
-        allowlistOnly: a.allowlistOnly,
-        creator: a.creator,
-        createdEventId: ev.id,
+        description: a.description,
+        category: a.category,
+        rewardWei: a.reward,
+        deadline: new Date(a.deadline * 1000),
+        postedAt: new Date(ev.blockTimestamp * 1000),
+        postedEventId: ev.id,
       };
-      await tx.election.upsert({ where: { id: a.electionId }, create: { id: a.electionId, ...data }, update: data });
+      await tx.quest.upsert({ where: { id: a.questId }, create: { id: a.questId, ...data }, update: data });
       return "applied";
     }
-    case "VotersRegistered": {
-      if (!(await tx.election.findUnique({ where: { id: ev.args.electionId } }))) return defer(ev);
-      await tx.voter.createMany({
-        data: ev.args.voters.map((address) => ({ electionId: ev.args.electionId, address, eventId: ev.id })),
-        skipDuplicates: true,
-      });
+    case "QuestClaimed":
+      return activity(tx, ev, ev.args.questId, "CLAIMED", ev.args.hunter);
+    case "WorkSubmitted":
+      return activity(tx, ev, ev.args.questId, "SUBMITTED", ev.args.hunter, { note: ev.args.proof });
+    case "SubmissionRejected":
+      return activity(tx, ev, ev.args.questId, "REJECTED", ev.args.hunter, { note: ev.args.reason });
+    case "QuestCompleted":
+      return activity(tx, ev, ev.args.questId, "COMPLETED", ev.args.hunter, { amountWei: ev.args.reward });
+    case "QuestCancelled":
+      return activity(tx, ev, ev.args.questId, "CANCELLED", ev.args.poster, { amountWei: ev.args.refund });
+    case "Withdrawn": {
+      const data = { account: ev.args.account, amountWei: ev.args.amount, at: new Date(ev.blockTimestamp * 1000) };
+      await tx.withdrawal.upsert({ where: { id: ev.id }, create: { id: ev.id, ...data }, update: {} });
       return "applied";
-    }
-    case "VoteCast": {
-      if (!(await tx.election.findUnique({ where: { id: ev.args.electionId } }))) return defer(ev);
-      const clash = await tx.vote.findUnique({ where: { electionId_voter: { electionId: ev.args.electionId, voter: ev.args.voter } } });
-      if (clash && clash.id !== ev.id) {
-        // Impossible on a canonical chain (contract allows one vote) - only after a reorg. Newest evidence wins.
-        await tx.vote.delete({ where: { id: clash.id } });
-      }
-      await tx.vote.upsert({
-        where: { id: ev.id },
-        create: {
-          id: ev.id,
-          electionId: ev.args.electionId,
-          voter: ev.args.voter,
-          option: ev.args.option,
-          blockNumber: ev.blockNumber,
-          txHash: ev.txHash,
-          castAt: new Date(ev.blockTimestamp * 1000),
-        },
-        update: {},
-      });
-      return "applied";
-    }
-    case "ElectionCancelled": {
-      const updated = await tx.election.updateMany({ where: { id: ev.args.electionId }, data: { cancelledEventId: ev.id } });
-      return updated.count ? "applied" : defer(ev);
     }
   }
+}
+
+/** One QuestActivity row per quest event; status is derived on read (see game/questState.ts). */
+async function activity(
+  tx: Tx,
+  ev: DecodedLog,
+  questId: number,
+  kind: "CLAIMED" | "SUBMITTED" | "REJECTED" | "COMPLETED" | "CANCELLED",
+  actor: string,
+  extra: { note?: string; amountWei?: string } = {},
+): Promise<IngestResult> {
+  if (!(await tx.quest.findUnique({ where: { id: questId } }))) return defer(ev);
+  await tx.questActivity.upsert({
+    where: { id: ev.id },
+    create: {
+      id: ev.id,
+      questId,
+      kind,
+      actor,
+      note: extra.note ?? null,
+      amountWei: extra.amountWei ?? null,
+      blockNumber: ev.blockNumber,
+      logIndex: ev.logIndex,
+      at: new Date(ev.blockTimestamp * 1000),
+    },
+    update: {},
+  });
+  return "applied";
 }
 
 function defer(ev: DecodedLog): IngestResult {

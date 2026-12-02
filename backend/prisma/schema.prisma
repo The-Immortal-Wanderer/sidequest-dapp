@@ -34,59 +34,63 @@ model ChainEvent {
   createdAt      DateTime    @default(now())
   updatedAt      DateTime    @updatedAt
 
-  election          Election? @relation("ElectionCreatedEvent")
-  cancelledElection Election? @relation("ElectionCancelledEvent")
-  vote              Vote?
-  voters            Voter[]
+  quest      Quest?         @relation("QuestPostedEvent")
+  activity   QuestActivity? @relation("QuestActivityEvent")
+  withdrawal Withdrawal?    @relation("WithdrawalEvent")
 
   @@index([blockNumber])
   @@index([confirmed, blockNumber])
 }
 
-model Election {
-  id            Int      @id // on-chain electionId
+enum ActivityKind {
+  CLAIMED
+  SUBMITTED
+  REJECTED
+  COMPLETED
+  CANCELLED
+}
+
+model Quest {
+  id            Int             @id // on-chain questId
+  poster        String // lower-case
   title         String
-  options       String[]
-  startTime     DateTime
-  endTime       DateTime
-  allowlistOnly Boolean
-  creator       String
+  description   String
+  category      Int
+  rewardWei     String // uint256 as text
+  deadline      DateTime
+  postedAt      DateTime
+  postedEventId String          @unique
+  postedEvent   ChainEvent      @relation("QuestPostedEvent", fields: [postedEventId], references: [id], onDelete: Cascade)
+  activities    QuestActivity[]
 
-  createdEventId   String      @unique
-  createdEvent     ChainEvent  @relation("ElectionCreatedEvent", fields: [createdEventId], references: [id], onDelete: Cascade)
-  cancelledEventId String?     @unique
-  cancelledEvent   ChainEvent? @relation("ElectionCancelledEvent", fields: [cancelledEventId], references: [id], onDelete: SetNull)
-
-  votes  Vote[]
-  voters Voter[]
-
-  @@index([endTime])
+  @@index([poster])
 }
 
-model Vote {
-  id          String     @id // = ChainEvent.id
-  event       ChainEvent @relation(fields: [id], references: [id], onDelete: Cascade)
-  electionId  Int
-  election    Election   @relation(fields: [electionId], references: [id], onDelete: Cascade)
-  voter       String // lower-case address
-  option      Int
+model QuestActivity {
+  id          String       @id // = ChainEvent.id
+  event       ChainEvent   @relation("QuestActivityEvent", fields: [id], references: [id], onDelete: Cascade)
+  questId     Int
+  quest       Quest        @relation(fields: [questId], references: [id], onDelete: Cascade)
+  kind        ActivityKind
+  actor       String // lower-case: hunter for CLAIMED/SUBMITTED/REJECTED/COMPLETED, poster for CANCELLED
+  note        String? // proof (SUBMITTED) or reason (REJECTED)
+  amountWei   String? // reward (COMPLETED) or refund (CANCELLED)
   blockNumber Int
-  txHash      String
-  castAt      DateTime
+  logIndex    Int
+  at          DateTime
 
-  @@unique([electionId, voter])
-  @@index([voter])
-  @@index([electionId, option])
+  @@index([questId, blockNumber, logIndex])
+  @@index([actor])
 }
 
-model Voter {
-  electionId Int
-  election   Election   @relation(fields: [electionId], references: [id], onDelete: Cascade)
-  address    String // lower-case
-  eventId    String
-  event      ChainEvent @relation(fields: [eventId], references: [id], onDelete: Cascade)
+model Withdrawal {
+  id        String     @id // = ChainEvent.id
+  event     ChainEvent @relation("WithdrawalEvent", fields: [id], references: [id], onDelete: Cascade)
+  account   String // lower-case
+  amountWei String
+  at        DateTime
 
-  @@id([electionId, address])
+  @@index([account])
 }
 
 model WebhookDelivery {

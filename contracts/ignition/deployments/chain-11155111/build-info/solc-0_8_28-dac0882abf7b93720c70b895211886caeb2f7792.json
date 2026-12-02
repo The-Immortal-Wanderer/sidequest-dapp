@@ -1,0 +1,49 @@
+{
+  "_format": "hh3-sol-build-info-1",
+  "id": "solc-0_8_28-dac0882abf7b93720c70b895211886caeb2f7792",
+  "solcVersion": "0.8.28",
+  "solcLongVersion": "0.8.28+commit.7893614a",
+  "compilerType": "solc",
+  "toolVersions": {
+    "hardhat": "3.22.0"
+  },
+  "userSourceNameMap": {
+    "contracts/QuestBoard.sol": "project/contracts/QuestBoard.sol"
+  },
+  "input": {
+    "language": "Solidity",
+    "settings": {
+      "evmVersion": "cancun",
+      "optimizer": {
+        "enabled": true,
+        "runs": 200
+      },
+      "outputSelection": {
+        "*": {
+          "": [
+            "ast"
+          ],
+          "*": [
+            "abi",
+            "evm.bytecode.linkReferences",
+            "evm.bytecode.object",
+            "evm.bytecode.opcodes",
+            "evm.bytecode.sourceMap",
+            "evm.deployedBytecode.immutableReferences",
+            "evm.deployedBytecode.linkReferences",
+            "evm.deployedBytecode.object",
+            "evm.deployedBytecode.opcodes",
+            "evm.deployedBytecode.sourceMap",
+            "evm.methodIdentifiers"
+          ]
+        }
+      },
+      "remappings": []
+    },
+    "sources": {
+      "project/contracts/QuestBoard.sol": {
+        "content": "// SPDX-License-Identifier: MIT\npragma solidity ^0.8.20;\n\n/// @title QuestBoard - escrowed task bounties (\"quests\") with deadlines, refunds and pull payments.\n/// @notice Every state change emits an event; the backend rebuilds all state (and all XP/badges) from these events.\ncontract QuestBoard {\n    enum Status { None, Open, Claimed, Submitted, Completed, Cancelled }\n\n    struct Quest {\n        address poster;\n        address hunter;\n        uint256 reward;\n        uint64 deadline;\n        uint8 category;\n        Status status;\n    }\n\n    uint8 public constant CATEGORY_COUNT = 5;        // 0 Code, 1 Design, 2 Writing, 3 Research, 4 Other\n    uint256 public constant MAX_TITLE = 80;          // bytes\n    uint256 public constant MAX_DESCRIPTION = 500;   // bytes\n    uint256 public constant MAX_NOTE = 200;          // bytes (proof / reject reason)\n    uint64 public constant MAX_DURATION = 90 days;\n\n    uint256 public questCount;\n    mapping(uint256 => Quest) private _quests;\n    mapping(address => uint256) public credits;      // withdrawable ETH (rewards earned + refunds)\n\n    event QuestPosted(uint256 indexed questId, address indexed poster, uint256 reward, uint64 deadline, uint8 category, string title, string description);\n    event QuestClaimed(uint256 indexed questId, address indexed hunter);\n    event WorkSubmitted(uint256 indexed questId, address indexed hunter, string proof);\n    event SubmissionRejected(uint256 indexed questId, address indexed hunter, string reason);\n    event QuestCompleted(uint256 indexed questId, address indexed hunter, uint256 reward);\n    event QuestCancelled(uint256 indexed questId, address indexed poster, uint256 refund);\n    event Withdrawn(address indexed account, uint256 amount);\n\n    error ZeroReward();\n    error InvalidTitle();\n    error InvalidDescription();\n    error InvalidCategory();\n    error InvalidDeadline();\n    error InvalidNote();\n    error QuestNotFound(uint256 questId);\n    error WrongStatus(uint256 questId, Status current);\n    error NotPoster();\n    error NotHunter();\n    error CannotClaimOwnQuest();\n    error DeadlinePassed(uint256 questId);\n    error CannotCancelYet(uint256 questId);\n    error NothingToWithdraw();\n    error TransferFailed();\n\n    function postQuest(string calldata title, string calldata description, uint8 category, uint64 deadline)\n        external payable returns (uint256 questId)\n    {\n        if (msg.value == 0) revert ZeroReward();\n        uint256 tl = bytes(title).length;\n        if (tl == 0 || tl > MAX_TITLE) revert InvalidTitle();\n        if (bytes(description).length > MAX_DESCRIPTION) revert InvalidDescription();\n        if (category >= CATEGORY_COUNT) revert InvalidCategory();\n        if (deadline <= block.timestamp || deadline > block.timestamp + MAX_DURATION) revert InvalidDeadline();\n\n        questId = ++questCount; // ids start at 1\n        _quests[questId] = Quest({poster: msg.sender, hunter: address(0), reward: msg.value, deadline: deadline, category: category, status: Status.Open});\n        emit QuestPosted(questId, msg.sender, msg.value, deadline, category, title, description);\n    }\n\n    function claimQuest(uint256 questId) external {\n        Quest storage q = _get(questId);\n        if (q.status != Status.Open) revert WrongStatus(questId, q.status);\n        if (msg.sender == q.poster) revert CannotClaimOwnQuest();\n        if (block.timestamp >= q.deadline) revert DeadlinePassed(questId);\n        q.hunter = msg.sender;\n        q.status = Status.Claimed;\n        emit QuestClaimed(questId, msg.sender);\n    }\n\n    function submitWork(uint256 questId, string calldata proof) external {\n        Quest storage q = _get(questId);\n        if (q.status != Status.Claimed) revert WrongStatus(questId, q.status);\n        if (msg.sender != q.hunter) revert NotHunter();\n        if (block.timestamp >= q.deadline) revert DeadlinePassed(questId);\n        uint256 pl = bytes(proof).length;\n        if (pl == 0 || pl > MAX_NOTE) revert InvalidNote();\n        q.status = Status.Submitted;\n        emit WorkSubmitted(questId, msg.sender, proof);\n    }\n\n    function approveWork(uint256 questId) external {\n        Quest storage q = _get(questId);\n        if (msg.sender != q.poster) revert NotPoster();\n        if (q.status != Status.Submitted) revert WrongStatus(questId, q.status);\n        q.status = Status.Completed;\n        credits[q.hunter] += q.reward;                         // pull payment: no ETH sent here\n        emit QuestCompleted(questId, q.hunter, q.reward);\n    }\n\n    function rejectWork(uint256 questId, string calldata reason) external {\n        Quest storage q = _get(questId);\n        if (msg.sender != q.poster) revert NotPoster();\n        if (q.status != Status.Submitted) revert WrongStatus(questId, q.status);\n        if (bytes(reason).length > MAX_NOTE) revert InvalidNote();\n        q.status = Status.Claimed;                             // hunter may resubmit before the deadline\n        emit SubmissionRejected(questId, q.hunter, reason);\n    }\n\n    function cancelQuest(uint256 questId) external {\n        Quest storage q = _get(questId);\n        if (msg.sender != q.poster) revert NotPoster();\n        bool open = q.status == Status.Open;\n        bool abandoned = q.status == Status.Claimed && block.timestamp >= q.deadline;\n        if (!open && !abandoned) {\n            if (q.status == Status.Claimed) revert CannotCancelYet(questId);\n            revert WrongStatus(questId, q.status);\n        }\n        q.status = Status.Cancelled;\n        credits[q.poster] += q.reward;\n        emit QuestCancelled(questId, q.poster, q.reward);\n    }\n\n    function withdraw() external {\n        uint256 amount = credits[msg.sender];\n        if (amount == 0) revert NothingToWithdraw();\n        credits[msg.sender] = 0;                               // Effects BEFORE Interaction (re-entrancy safe)\n        emit Withdrawn(msg.sender, amount);\n        (bool ok, ) = msg.sender.call{value: amount}(\"\");\n        if (!ok) revert TransferFailed();\n    }\n\n    function getQuest(uint256 questId) external view returns (Quest memory) {\n        return _get(questId);\n    }\n\n    function _get(uint256 questId) private view returns (Quest storage q) {\n        q = _quests[questId];\n        if (q.status == Status.None) revert QuestNotFound(questId);\n    }\n}\n"
+      }
+    }
+  }
+}

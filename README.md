@@ -170,11 +170,11 @@ Then set `backend/.env` to the Sepolia values: `RPC_URL` (Alchemy URL), `CONFIRM
 
 | Screen | Image |
 |---|---|
-| Quest Board | ![Quest Board](docs/screenshots/board.png) <!-- TODO: user --> |
-| Quest page | ![Quest page](docs/screenshots/quest.png) <!-- TODO: user --> |
+| Quest Board | ![Quest Board](docs/screenshots/board.png) |
+| Quest page | ![Quest page](docs/screenshots/quest.png) |
 | Transaction pending, then confirmed | ![Transaction status](docs/screenshots/tx-pending-confirmed.png) <!-- TODO: user --> |
-| Player card with badges | ![Player card](docs/screenshots/player.png) <!-- TODO: user --> |
-| Hall of Fame | ![Hall of Fame](docs/screenshots/hall-of-fame.png) <!-- TODO: user --> |
+| Player card with badges | ![Player card](docs/screenshots/player.png) |
+| Hall of Fame | ![Hall of Fame](docs/screenshots/hall-of-fame.png) |
 
 ## Demo video
 

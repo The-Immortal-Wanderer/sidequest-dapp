@@ -14,6 +14,7 @@
     "export:local": "hardhat run scripts/export-to-apps.ts --network localhost",
     "seed:local": "hardhat run scripts/seed.ts --network localhost",
     "fund:sepolia": "hardhat run scripts/fund.ts --network sepolia",
+    "demo:sepolia": "hardhat run scripts/demo-sepolia.ts --network sepolia",
     "webhook:query": "hardhat run scripts/print-webhook-query.ts",
     "typecheck": "hardhat build && tsc --noEmit"
   },

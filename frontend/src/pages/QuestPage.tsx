@@ -16,8 +16,8 @@ const VERB: Record<ActivityKindDto, string> = {
   POSTED: "posted the quest",
   CLAIMED: "accepted the quest",
   SUBMITTED: "turned in proof",
-  REJECTED: "sent the work back",
-  COMPLETED: "approved & paid",
+  REJECTED: "had their work sent back",
+  COMPLETED: "was approved & paid",
   CANCELLED: "cancelled & refunded",
   WITHDRAWN: "claimed loot",
 };

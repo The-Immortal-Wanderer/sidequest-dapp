@@ -694,4 +694,8 @@ Viva prep pointers (put in README "What I learned"): one function + its event (`
 ---
 
 ## 13. Change log (implementing agent appends here)
-- _(empty)_
+- M0: `npm install` needed no extra flags; Postgres container is `bc_assign3-db-1` (credentials remain the starter's `voting/voting`).
+- WP-A moved the Sigil cell generator to `ui/sigilCells.ts` (case-clash with `Sigil.tsx` on Windows); `XpBar` takes a ready-made label; `Podium` takes `{rows, by}`.
+- Contract tests: 39 tests (WP-C), ~98% line coverage of QuestBoard; `TransferFailed` branch not covered.
+- Frontend: `getFunction(name)(...)` is used for contract calls (ethers' dynamic typing); Etherscan links gated on `CHAIN_ID === 11155111`.
+- G7 visual smoke could not run (Chrome extension not connected); pages were verified to compile/serve, and typecheck/test/build are green.

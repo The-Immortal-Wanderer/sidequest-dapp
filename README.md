@@ -172,13 +172,12 @@ Then set `backend/.env` to the Sepolia values: `RPC_URL` (Alchemy URL), `CONFIRM
 |---|---|
 | Quest Board | ![Quest Board](docs/screenshots/board.png) |
 | Quest page | ![Quest page](docs/screenshots/quest.png) |
-| Transaction pending, then confirmed | ![Transaction status](docs/screenshots/tx-pending-confirmed.png) <!-- TODO: user --> |
 | Player card with badges | ![Player card](docs/screenshots/player.png) |
 | Hall of Fame | ![Hall of Fame](docs/screenshots/hall-of-fame.png) |
 
 ## Demo video
 
-<!-- TODO: user --> Link: `https://...`
+No demo video is included with this submission. The live Sepolia deployment (contract linked above) and the screenshots show the full quest lifecycle.
 
 ## What I learned / what was hard
 
